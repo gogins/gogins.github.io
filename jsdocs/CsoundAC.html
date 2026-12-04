@@ -1552,9 +1552,10 @@ the CsoundAC module namespace described below.</p>
 <p class="returns"><strong>Returns:</strong> <code>int</code></p>
 </section>
 <section class="member" id="class-PITV-prop-range">
-<h4><code>range</code> <span class="cpp">(C++ <code>csound::PITV::getRange</code>)</span></h4>
+<h4><code>range</code> <span class="cpp">(<code>csound::PITV::range</code>)</span></h4>
+<div class="doc">The 0-based range of the chord space.</div>
 
-<p class="returns"><strong>Returns:</strong> <code>int</code></p>
+<p class="returns"><strong>Returns:</strong> <code>double</code></p>
 </section>
 <h4>Methods</h4>
 <section class="member" id="class-PITV-method-fromChord">
@@ -3362,7 +3363,7 @@ the CsoundAC module namespace described below.</p>
 </section>
 <section class="member" id="class-Score-method-tieOverlappingNotes">
 <h4><code>tieOverlappingNotes</code> <span class="cpp">(<code>csound::Score::tieOverlappingNotes</code>)</span></h4>
-<div class="doc">If the score contains two notes of the same pitch and loudness greater than 0 that overlap in time, extend the earlier note and discard the later note.</div>
+<div class="doc">If the score contains notes of the same pitch (and optionally instrument) with velocity &gt; 0 that overlap in time, merge each contiguous group into one note: onset of the first, offset of the last (latest end time).</p><p>Later notes in the group are discarded.</div>
 <table class="params"><thead><tr><th>Parameter</th><th>Description</th></tr></thead><tbody><tr><td><code>considerInstrumentNumber</code></td><td></td></tr></tbody></table>
 <p class="returns"><strong>Returns:</strong> <code>void</code></p>
 </section>
@@ -3417,9 +3418,13 @@ the CsoundAC module namespace described below.</p>
 <p class="returns"><strong>Returns:</strong> <code>HarmonyEntry *</code></p>
 </section>
 <section class="member" id="class-ChordScore-method-gatherSoundingChord">
-<h4><code>gatherSoundingChord</code> <span class="cpp">(<code>csound::ChordScore::gatherSoundingChord</code>)</span></h4>
-<div class="doc">Returns pitches of notes sounding at time , considering score events with onset in [ prior_harmony_time , time ) whose off time is after time .</div>
-<table class="params"><thead><tr><th>Parameter</th><th>Description</th></tr></thead><tbody><tr><td><code>score</code></td><td></td></tr><tr><td><code>prior_harmony_time</code></td><td></td></tr><tr><td><code>time</code></td><td></td></tr></tbody></table>
+<h4><code>gatherSoundingChord</code></h4>
+<table class="params"><thead><tr><th>Parameter</th><th>Description</th></tr></thead><tbody><tr><td><code>score</code></td><td></td></tr><tr><td><code>prior_harmony_time</code></td><td></td></tr><tr><td><code>time</code></td><td></td></tr><tr><td><code>voices</code></td><td></td></tr></tbody></table>
+<p class="returns"><strong>Returns:</strong> <code>Chord</code></p>
+</section>
+<section class="member" id="class-ChordScore-method-gatherSoundingChord">
+<h4><code>gatherSoundingChord</code></h4>
+<table class="params"><thead><tr><th>Parameter</th><th>Description</th></tr></thead><tbody><tr><td><code>score</code></td><td></td></tr><tr><td><code>prior_harmony_time</code></td><td></td></tr><tr><td><code>time</code></td><td></td></tr><tr><td><code>voices</code></td><td></td></tr></tbody></table>
 <p class="returns"><strong>Returns:</strong> <code>Chord</code></p>
 </section>
 <section class="member" id="class-ChordScore-method-insertChord">
@@ -3447,6 +3452,11 @@ the CsoundAC module namespace described below.</p>
 <section class="member" id="class-ChordScore-method-setTimelineDuration">
 <h4><code>setTimelineDuration</code> <span class="cpp">(C++ <code>csound::ChordScore::setDuration</code>)</span></h4>
 <div class="doc">Multiply existing times and durations by (targetDuration / getDuration() ), i.e.</p><p>stretch or shrink musical time.</div>
+<table class="params"><thead><tr><th>Parameter</th><th>Description</th></tr></thead><tbody><tr><td><code>targetDuration</code></td><td></td></tr></tbody></table>
+<p class="returns"><strong>Returns:</strong> <code>void</code></p>
+</section>
+<section class="member" id="class-ChordScore-method-setDurationFromZero">
+<h4><code>setDurationFromZero</code> <span class="cpp">(<code>csound::ChordScore::setDurationFromZero</code>)</span></h4>
 <table class="params"><thead><tr><th>Parameter</th><th>Description</th></tr></thead><tbody><tr><td><code>targetDuration</code></td><td></td></tr></tbody></table>
 <p class="returns"><strong>Returns:</strong> <code>void</code></p>
 </section>

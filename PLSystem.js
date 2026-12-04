@@ -17,6 +17,149 @@ For more complete documentation, see PLSYSTEM.md.
 
     var PLSystem = {};
 
+
+
+    /**
+     * Pitch-class of a MIDI pitch (0..12), matching CsoundAC.epc when available.
+     */
+    PLSystem.pitch_epc = function (pitch) {
+        if (typeof CsoundAC !== 'undefined' && typeof CsoundAC.epc === 'function') {
+            return CsoundAC.epc(pitch);
+        }
+        return ((pitch % 12) + 12) % 12;
+    };
+
+    /**
+     * Add one octave-doubled voice (same as builtin C+ / ChordL add-voice).
+     * Chord.resize() wipes pitches (Eigen Matrix::resize), so copy first.
+     */
+    PLSystem.chord_add_octave_doubling = function (chord) {
+        let c = chord.eOP();
+        const n = c.voices();
+        const pitches = [];
+        for (let i = 0; i < n; i++) {
+            pitches.push(c.getPitch(i));
+        }
+        c.resize(n + 1);
+        for (let i = 0; i < n; i++) {
+            c.setPitch(i, pitches[i]);
+        }
+        c.setPitch(n, pitches[0]);
+        return c.eOP();
+    };
+
+    /**
+     * Remove one octave-doubled voice (same pitch class, different octave).
+     * Returns a new chord, or null if no octave doubling exists.
+     */
+    PLSystem.chord_remove_octave_doubling = function (chord) {
+        const n = chord.voices();
+        for (let i = 0; i < n; i++) {
+            for (let j = i + 1; j < n; j++) {
+                if (Math.abs(PLSystem.pitch_epc(chord.getPitch(i))
+                        - PLSystem.pitch_epc(chord.getPitch(j))) < 1e-9) {
+                    // Drop the higher of the doubled pair.
+                    const drop = (chord.getPitch(i) <= chord.getPitch(j)) ? j : i;
+                    const pitches = [];
+                    for (let k = 0; k < n; k++) {
+                        if (k !== drop) {
+                            pitches.push(chord.getPitch(k));
+                        }
+                    }
+                    return PLSystem.chord_from_pitches(pitches);
+                }
+            }
+        }
+        return null;
+    };
+
+    /**
+     * Clone chord, snap to the ET lattice (eET), and make voices() === pitv.N
+     * so fromChord/toChord are valid. PITV indexes only lattice chords.
+     * Fewer voices → octave-double; more voices with an octave doubling → undouble.
+     * @param {object} chord
+     * @param {number} N pitv.N
+     * @param {number} [g=1] temperament step (pitv.g)
+     */
+    PLSystem.chord_for_pitv = function (chord, N, g) {
+        N = N | 0;
+        g = (typeof g === 'number' && g > 0) ? g : 1;
+        if (!chord || typeof chord.clone !== 'function') {
+            throw new Error('chord_for_pitv: invalid chord');
+        }
+        let c = chord.clone();
+        if (typeof c.eET === 'function') {
+            c = c.eET(g);
+        }
+        let guard = 0;
+        while (c.voices() < N) {
+            const before = c.voices();
+            c = PLSystem.chord_add_octave_doubling(c);
+            if (c.voices() <= before) {
+                throw new Error('chord_for_pitv: octave doubling did not add a voice');
+            }
+            if (++guard > N + 8) {
+                throw new Error('chord_for_pitv: failed to reach pitv.N=' + N);
+            }
+        }
+        guard = 0;
+        while (c.voices() > N) {
+            const undoubled = PLSystem.chord_remove_octave_doubling(c);
+            if (!undoubled) {
+                throw new Error(
+                    'chord_for_pitv: chord has ' + c.voices()
+                    + ' voices but pitv.N=' + N + ' and no octave doubling to remove');
+            }
+            c = undoubled;
+            if (++guard > 64) {
+                throw new Error('chord_for_pitv: failed to reduce to pitv.N=' + N);
+            }
+        }
+        if (typeof c.eET === 'function') {
+            c = c.eET(g);
+        }
+        return c;
+    };
+
+    /**
+     * Factor chord into {P,I,T,V}. Quantizes to eET(pitv.g) and matches voices
+     * to pitv.N first. Uses fromChordIndices (Embind cannot return Eigen::VectorXi
+     * from fromChord).
+     */
+    PLSystem.pitv_from_chord = function (pitv, chord) {
+        const g = (pitv && typeof pitv.g === 'number' && pitv.g > 0) ? pitv.g : 1;
+        const matched = PLSystem.chord_for_pitv(chord, pitv.N, g);
+        if (typeof pitv.fromChordIndices === 'function') {
+            const idx = pitv.fromChordIndices(matched);
+            return { P: idx.P | 0, I: idx.I | 0, T: idx.T | 0, V: idx.V | 0 };
+        }
+        if (typeof pitv.fromChordAsVector === 'function') {
+            const vec = pitv.fromChordAsVector(matched);
+            const at = (i) => (typeof vec.get === 'function' ? vec.get(i) : vec[i]);
+            return { P: at(0) | 0, I: at(1) | 0, T: at(2) | 0, V: at(3) | 0 };
+        }
+        throw new Error('PITV.fromChordIndices / fromChordAsVector unavailable');
+    };
+
+    /** Synthesize revoiced chord from PITV indices (toChord result[0]). */
+    PLSystem.pitv_to_chord = function (pitv, P, I, T, V) {
+        const chords = pitv.toChord(P | 0, I | 0, T | 0, V | 0, false);
+        return (typeof chords.get === 'function') ? chords.get(0) : chords[0];
+    };
+
+    /**
+     * After raw pitch edits on a chord, re-factor into PITV and recompose so
+     * p/i/t/v match the new chord (eET + voice match included).
+     */
+    PLSystem.chord_resync_pitv = function (pitv, chord) {
+        if (!pitv || !chord || !(pitv.N > 0)) {
+            return chord;
+        }
+        const idx = PLSystem.pitv_from_chord(pitv, chord);
+        return PLSystem.pitv_to_chord(pitv, idx.P, idx.I, idx.T, idx.V);
+    };
+
+
     /**
 
     This one is redone, for the sake of ever-loving consistency, to use:
@@ -53,8 +196,156 @@ For more complete documentation, see PLSYSTEM.md.
 
     const GRAMMAR_DISCRETE_OBJECTS = new Set(['d', 'p', 'i', 't', 'v']);
     const GRAMMAR_BUILTIN_NAMES = [
-        'Wcd', 'Wc', 'Wn', 'Hcv', 'Hcs', 'Hds', 'Hd', 'Hc', 'R', 'Q', 'M', 'S', 'K', 'I', 'F', 'T', '[', ']'
+        'Wcd', 'Wc', 'Wn', 'Hcv', 'Hcs', 'Hds', 'Hd', 'Hs', 'Hc', 'Cd', 'C+',
+        'R', 'Q', 'M', 'S', 'seed', 'K', 'I', 'F', 'T', '[', ']'
     ];
+
+    /**
+     * mt19937_64 PRNG matching ChordLindenmayer's std::mt19937_64 twister.
+     */
+    PLSystem.Mt19937_64 = class {
+        constructor(seed) {
+            this.mt = new BigUint64Array(312);
+            this.mti = 312;
+            if (typeof seed !== 'undefined') {
+                this.seed(seed);
+            }
+        }
+        seed(seed) {
+            this.mt[0] = BigInt(Math.trunc(seed)) & 0xFFFFFFFFFFFFFFFFn;
+            for (let i = 1; i < 312; i++) {
+                let x = this.mt[i - 1] ^ (this.mt[i - 1] >> 62n);
+                this.mt[i] = (0x6364136223846793005n * x + BigInt(i - 1)) & 0xFFFFFFFFFFFFFFFFn;
+            }
+            this.mti = 312;
+        }
+        twist() {
+            const MATRIX_A = 0xB5026F5AA96619E9n;
+            const UM = 0xFFFFFFFF80000000n;
+            const LM = 0x7FFFFFFFn;
+            for (let i = 0; i < 312; i++) {
+                let x = (this.mt[i] & UM) | (this.mt[(i + 1) % 312] & LM);
+                let xA = x >> 1n;
+                if (x & 1n) {
+                    xA ^= MATRIX_A;
+                }
+                this.mt[i] = this.mt[(i + 156) % 312] ^ xA;
+            }
+            this.mti = 0;
+        }
+        next_uint64() {
+            if (this.mti >= 312) {
+                this.twist();
+            }
+            let y = this.mt[this.mti++];
+            y ^= (y >> 29n) & 0x5555555555555555n;
+            y ^= (y << 17n) & 0x71D67FFFEDA60000n;
+            y ^= (y << 37n) & 0xFFF7EEE000000000n;
+            y ^= (y >> 43n);
+            return y;
+        }
+        /** uniform_real_distribution [lo, hi) using 53 bits (C++ double canonical). */
+        uniform(lo, hi) {
+            const u = Number(this.next_uint64() >> 11n) / 9007199254740992.0;
+            return u * (Number(hi) - Number(lo)) + Number(lo);
+        }
+    };
+
+    PLSystem._rng = null;
+
+    /** ChordLindenmayer (seed P value): reseed the score generator PRNG. */
+    PLSystem.seed_random = function (seed) {
+        PLSystem._rng = new PLSystem.Mt19937_64(seed);
+    };
+
+    /** [lo, hi) uniform; uses seeded PRNG when seed_random was called. */
+    PLSystem.random_uniform = function (lo, hi) {
+        if (PLSystem._rng === null) {
+            return Number(lo) + Math.random() * (Number(hi) - Number(lo));
+        }
+        return PLSystem._rng.uniform(lo, hi);
+    };
+
+    PLSystem.random = function () {
+        return PLSystem.random_uniform(0, 1);
+    };
+
+    /** CsoundAC Event indices below HOMOGENEITY (ChordL F N moves this many dims). */
+    PLSystem.NOTE_MOTION_DIMENSIONS = 10;
+
+    /** Unique pitch classes from a chord's epcs (VoiceleadingNode::apply). */
+    PLSystem.unique_pitch_classes = function (chord) {
+        const epcs = chord.epcs();
+        const pcs = [];
+        for (let voice = 0, voices = epcs.voices(); voice < voices; ++voice) {
+            const pc = epcs.getPitch(voice);
+            let found = false;
+            for (let i = 0; i < pcs.length; ++i) {
+                if (Math.abs(pcs[i] - pc) < 1e-9) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                pcs.push(pc);
+            }
+        }
+        return pcs;
+    };
+
+    /** ChordLindenmayer::fixStatus — note-on status 0 becomes 144. */
+    PLSystem.fix_status = function (score) {
+        for (let i = 0, n = score.size(); i < n; ++i) {
+            const event = score.get(i);
+            if (event.getStatus() === 0) {
+                event.setStatus(144);
+            }
+        }
+    };
+
+    /** Embind std::vector<double> wrapper for Score.setPitchClassSet and similar. */
+    PLSystem.to_double_vector = function (values) {
+        const vec = new CsoundAC.DoubleVector();
+        for (let i = 0; i < values.length; i++) {
+            vec.push_back(Number(values[i]));
+        }
+        return vec;
+    };
+
+    /** True mathematical modulus (always in [0, modulus)). */
+    PLSystem.modulus = function (value, modulus) {
+        return ((value % modulus) + modulus) % modulus;
+    };
+
+    /**
+     * ChordLindenmayer "R" range equivalence (modulus). Not applied during turtle
+     * motion; keys are rescaled linearly in applyChordLindenmayerPostProcess before
+     * conformToChords.
+     */
+    PLSystem.wrap_in_range = function (value, range) {
+        if (typeof range === 'number' && Number.isFinite(range) && range > 0) {
+            return PLSystem.modulus(value, range);
+        }
+        return value;
+    };
+
+    /** Linear rescale of one score dimension (CsoundAC Score.setScale). */
+    PLSystem.rescale_score_dimension = function (
+        score, dimension, rescaleMinimum, rescaleRange, minimum, range) {
+        score.setScale(
+            score, dimension, rescaleMinimum, rescaleRange, 0, score.size(), minimum, range);
+    };
+
+    /** Route messages to the Csound log overlay and the developer console. */
+    PLSystem.log_to_csound = function (message) {
+        const text = typeof message === 'string' ? message : String(message);
+        const line = text.endsWith('\n') ? text : text + '\n';
+        console.info(line.trimEnd());
+        const piece = globalThis.cloud5_piece;
+        if (piece && typeof piece.log === 'function') {
+            piece.log(line);
+        }
+    };
 
     PLSystem.harmony_mode = function (name) {
         const modes = CsoundAC.HarmonyConformMode;
@@ -74,6 +365,37 @@ For more complete documentation, see PLSYSTEM.md.
 
     PLSystem.is_identifier_expression = function (text) {
         return /^[A-Za-z_$][\w$]*$/.test(text.trim());
+    };
+
+    /**
+     * Removes leading/trailing whitespace and a single trailing item terminator (;).
+     * Every item in the grammar is written with a terminating semicolon; parsing
+     * strips it so argument lists are not polluted (e.g. "x;" -> "x").
+     */
+    PLSystem.normalize_item_text = function (text) {
+        return String(text).trim().replace(/;\s*$/, '');
+    };
+
+    PLSystem.require_item_terminator = function (text, role) {
+        const trimmed = String(text).trim();
+        if (!trimmed.endsWith(';')) {
+            throw new Error("PLSystem: " + role + " must end with ';': " + trimmed);
+        }
+    };
+
+    PLSystem.require_production_terminator = function (text, role) {
+        PLSystem.require_item_terminator(text, role);
+    };
+
+    PLSystem.split_production = function (text) {
+        const words = [];
+        for (const part of String(text).split(';')) {
+            const word = part.trim();
+            if (word.length > 0) {
+                words.push(word);
+            }
+        }
+        return words;
     };
 
     PLSystem.formal_parameters_from_item = function (word) {
@@ -133,7 +455,10 @@ For more complete documentation, see PLSYSTEM.md.
     };
 
     PLSystem.parse_vector_literal = function (text) {
-        text = text.trim();
+        if (text === null || typeof text === 'undefined') {
+            return null;
+        }
+        text = String(text).trim();
         if (text.charAt(0) !== '{') {
             return null;
         }
@@ -181,6 +506,255 @@ For more complete documentation, see PLSYSTEM.md.
             scale.setPitch(i, pitches[i]);
         }
         return scale;
+    };
+
+    /** C-major pitch classes without named-scale lookup (wasm name DB can crash). */
+    PLSystem.C_MAJOR_PITCHES = [0, 2, 4, 5, 7, 9, 11];
+
+    PLSystem.HARMONIC_MINOR_PITCHES = [0, 2, 3, 5, 7, 8, 11];
+
+    PLSystem.c_major_scale = function () {
+        return PLSystem.scale_from_pitches(PLSystem.C_MAJOR_PITCHES);
+    };
+
+    PLSystem.scale_from_template = function (template, tonic) {
+        return PLSystem.scale_from_pitches(template.map(function (p) { return p + tonic; }));
+    };
+
+    PLSystem.scales_equal = function (a, b) {
+        if (a == null || b == null || a.voices() !== b.voices()) {
+            return false;
+        }
+        for (let i = 0; i < a.voices(); i++) {
+            if (a.getPitch(i) !== b.getPitch(i)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    /**
+     * Modulations for a chord (csound::Scale::modulations_for_voices) without the
+     * wasm chord-name database. Enumerates major and harmonic-minor tonics.
+     */
+    PLSystem.modulations_for_voices = function (currentScale, chord, voices, interval = 3) {
+        const currentDegree = PLSystem.scale_degree_for_chord(currentScale, chord, interval);
+        if (currentDegree <= 0) {
+            return [];
+        }
+        const degreeChord = PLSystem.chord_at_scale_degree(
+            currentScale, currentDegree, voices, interval);
+        const results = [];
+        const templates = [
+            PLSystem.C_MAJOR_PITCHES,
+            PLSystem.HARMONIC_MINOR_PITCHES,
+        ];
+        for (let tonic = 0; tonic < 12; tonic++) {
+            for (let t = 0; t < templates.length; t++) {
+                const candidate = PLSystem.scale_from_template(templates[t], tonic);
+                if (PLSystem.scale_degree_for_chord(candidate, degreeChord, interval) > 0) {
+                    let duplicate = false;
+                    for (let r = 0; r < results.length; r++) {
+                        if (PLSystem.scales_equal(results[r], candidate)) {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (!duplicate) {
+                        results.push(candidate);
+                    }
+                }
+            }
+        }
+        return results;
+    };
+
+    /**
+     * ChordLindenmayer (M Sc voices choice): modulate from the chord at the
+     * current scale degree, not turtle.chord directly.
+     * @returns {{succeeded: boolean, details: string, scaleText: string|null, newScale: object|null}}
+     */
+    PLSystem.modulate_scale = function (turtle, voices, choice) {
+        const fromScaleText = PLSystem.describe_scale(turtle.scale);
+        let scaleDegree = PLSystem.scale_degree_for_chord(turtle.scale, turtle.chord);
+        if (scaleDegree <= 0) {
+            scaleDegree = PLSystem.ensure_turtle_degree(turtle);
+        }
+        let succeeded = false;
+        let details = '';
+        let scaleText = null;
+        let newScale = null;
+
+        if (scaleDegree <= 0) {
+            details = `chord not in scale, stored=${turtle.degree}, degree=${scaleDegree}, voices=${voices}, choice=${choice}`;
+        } else {
+            const degreeChord = PLSystem.chord_at_scale_degree(turtle.scale, scaleDegree, voices);
+            const modulations = PLSystem.modulations_for_voices(
+                turtle.scale, degreeChord, voices);
+            const modCount = PLSystem.vector_size(modulations);
+            if (modCount === 0) {
+                details = `no modulations, degree=${scaleDegree}, degreeChord=${PLSystem.describe_chord(degreeChord)}, voices=${voices}, choice=${choice}`;
+            } else {
+                let index = choice;
+                while (index < 0) index += modCount;
+                while (index >= modCount) index -= modCount;
+                newScale = PLSystem.vector_get(modulations, index);
+                if (newScale == null) {
+                    details = `missing modulation at index ${index}, degree=${scaleDegree}, voices=${voices}, choice=${choice}`;
+                } else {
+                    scaleText = `${fromScaleText} -> ${PLSystem.describe_scale(newScale)}`;
+                    succeeded = true;
+                    details = `degree=${scaleDegree}, choice=${choice}->${index}, voices=${voices}`;
+                }
+            }
+        }
+        return { succeeded, details, scaleText, newScale };
+    };
+
+    /**
+     * Chord at a scale degree (csound::chord). Prefer the free function over
+     * scale.chord() — embind can mis-bind the inherited Scale::chord method.
+     */
+    PLSystem.chord_at_scale_degree = function (scale, scaleDegree, voices, interval = 3) {
+        if (typeof CsoundAC.chord === 'function') {
+            return CsoundAC.chord(scale, scaleDegree, voices, interval);
+        }
+        let scaleIndex = scaleDegree - 1;
+        const scaleInterval = interval - 1;
+        const OCTAVE = 12;
+        const result = new CsoundAC.Chord();
+        result.resize(voices);
+        let octave = 0;
+        for (let chordVoice = 0; chordVoice < voices; chordVoice++) {
+            while (scaleIndex >= scale.voices()) {
+                scaleIndex -= scale.voices();
+                octave += OCTAVE;
+            }
+            result.setPitch(chordVoice, scale.getPitch(scaleIndex) + octave);
+            scaleIndex += scaleInterval;
+        }
+        return result;
+    };
+
+    /**
+     * Scale degree of a chord (csound::Scale::degree). Always pass interval
+     * explicitly — embind does not apply the C++ default interval = 3.
+     */
+    PLSystem.scale_degree_for_chord = function (scale, chord, interval = 3) {
+        if (scale == null || chord == null) {
+            return -1;
+        }
+        return scale.degree(chord, interval);
+    };
+
+    /** Wrap a scale degree into 1..scale.voices() (ChordLindenmayer equivalentDegree). */
+    PLSystem.equivalent_degree = function (scale, degree) {
+        const voices = scale.voices();
+        let wrapped = Math.round(degree);
+        while (wrapped < 1) {
+            wrapped += voices;
+        }
+        while (wrapped > voices) {
+            wrapped -= voices;
+        }
+        return wrapped;
+    };
+
+    /** Ensure turtle.degree is a finite wrapped scale degree (default 1). */
+    PLSystem.ensure_turtle_degree = function (turtle) {
+        if (typeof turtle.degree !== 'number' || !Number.isFinite(turtle.degree)) {
+            turtle.degree = 1;
+        }
+        turtle.degree = PLSystem.equivalent_degree(turtle.scale, turtle.degree);
+        return turtle.degree;
+    };
+
+    /** Element from an embind std::vector wrapper or a plain JS array. */
+    PLSystem.vector_get = function (vector, index) {
+        if (vector == null) {
+            return undefined;
+        }
+        if (typeof vector.get === 'function') {
+            return vector.get(index);
+        }
+        return vector[index];
+    };
+
+    PLSystem.vector_size = function (vector) {
+        if (vector == null) {
+            return 0;
+        }
+        if (typeof vector.size === 'function') {
+            return vector.size();
+        }
+        return vector.length;
+    };
+
+    PLSystem.describe_pitches = function (chord) {
+        const voices = chord.voices();
+        const pitches = [];
+        for (let i = 0; i < voices; i++) {
+            pitches.push(chord.getPitch(i));
+        }
+        return `{${pitches.join(',')}}`;
+    };
+
+    PLSystem.describe_chord = function (chord) {
+        if (chord == null) {
+            return '(no chord)';
+        }
+        try {
+            return PLSystem.describe_pitches(chord);
+        } catch (err) {
+            return '(chord)';
+        }
+    };
+
+    PLSystem.describe_scale = function (scale) {
+        if (scale == null) {
+            return '(no scale)';
+        }
+        try {
+            let label = '';
+            try {
+                if (typeof scale.getTypeName === 'function') {
+                    label = scale.getTypeName();
+                } else if (typeof scale.name === 'function') {
+                    label = scale.name();
+                }
+            } catch (err) {
+                /* ignore */
+            }
+            const pitches = PLSystem.describe_pitches(scale);
+            return label ? `${label} ${pitches}` : pitches;
+        } catch (err) {
+            return '(scale)';
+        }
+    };
+
+  /**
+   * Log a modulation attempt to the Csound message overlay.
+   * @param {string} command Command name, e.g. 'M'.
+   * @param {boolean} succeeded Whether modulation changed the scale.
+   * @param {object} turtle Current turtle (time, scale, chord).
+   * @param {string} [details] Extra context (degree, choice, voices, reason).
+   * @param {string} [scaleText] Preformatted scale text (e.g. from->to on success).
+   */
+    PLSystem.log_modulation = function (command, succeeded, turtle, details, scaleText) {
+        try {
+            const time = turtle.note.getTime();
+            const chord = PLSystem.describe_chord(turtle.chord);
+            const scale = scaleText || PLSystem.describe_scale(turtle.scale);
+            const outcome = succeeded ? 'success' : 'failed';
+            const detailSuffix = details ? `, ${details}` : '';
+            PLSystem.log_to_csound(
+                `${command}: ${outcome} at t=${time}, scale=${scale}, chord=${chord}${detailSuffix}`
+            );
+        } catch (err) {
+            PLSystem.log_to_csound(
+                `${command}: log error (${err.message || err})`
+            );
+        }
     };
 
     PLSystem.parse_legacy_word = function (word, text) {
@@ -264,7 +838,8 @@ For more complete documentation, see PLSYSTEM.md.
      */
     PLSystem.Turtle = class {
         constructor(note_, chord_, scale_) {
-            this.orientation = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+            // Match ChordLindenmayer Turtle: orientation[TIME]=1 only.
+            this.orientation = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
             this.magnitude = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
             if (typeof note_ === "undefined") {
                 this.note = new CsoundAC.Event();
@@ -299,16 +874,35 @@ For more complete documentation, see PLSYSTEM.md.
             clone_.degree = this.degree;
             clone_.prior_chord = this.prior_chord.clone();
             clone_.pitv = this.pitv;
+            if (this.chordl_pitv) {
+                clone_.chordl_pitv = Object.assign({}, this.chordl_pitv);
+            }
+            if (this.voiced_chord) {
+                clone_.voiced_chord = this.voiced_chord.clone();
+            }
+            if (this.stagger != null) {
+                clone_.stagger = this.stagger;
+            }
+            if (this.revoicing_range != null) {
+                clone_.revoicing_range = this.revoicing_range;
+            }
+            if (this.rangeSize != null) {
+                clone_.rangeSize = this.rangeSize;
+            }
             return clone_;
         }
         pitv_from_chord() {
             if (typeof this.pitv === "undefined") {
                 throw new Error('Turtle.pitv is not set; assign lsystem.pitv to the turtle.');
             }
-            return this.pitv.fromChord(this.chord);
+            return PLSystem.pitv_from_chord(this.pitv, this.chord);
         }
         apply_pitv(pitv) {
-            this.chord = this.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, this.chord).revoicing;
+            if (typeof this.pitv === "undefined") {
+                throw new Error('Turtle.pitv is not set; assign lsystem.pitv to the turtle.');
+            }
+            this.chord = PLSystem.pitv_to_chord(this.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+            this.voiced_chord = null;
         }
         get o() {
             return this.orientation;
@@ -324,7 +918,7 @@ For more complete documentation, see PLSYSTEM.md.
         }
         get n() {
             return this.note;
-        }   
+        }
         set n(value) {
             this.note = value;
         }
@@ -347,38 +941,34 @@ For more complete documentation, see PLSYSTEM.md.
             this.degree = value;
         }
         get p() {
-            let pitv = this.pitv_from_chord();
-            return pitv.P;
+            return this.pitv_from_chord().P;
         }
         set p(value) {
-            let pitv = this.pitv_from_chord();
+            const pitv = this.pitv_from_chord();
             pitv.P = value;
             this.apply_pitv(pitv);
         }
         get i() {
-            let pitv = this.pitv_from_chord();
-            return pitv.I;
+            return this.pitv_from_chord().I;
         }
         set i(value) {
-            let pitv = this.pitv_from_chord();
+            const pitv = this.pitv_from_chord();
             pitv.I = value;
             this.apply_pitv(pitv);
         }
         get t() {
-            let pitv = this.pitv_from_chord();
-            return pitv.T;
+            return this.pitv_from_chord().T;
         }
         set t(value) {
-            let pitv = this.pitv_from_chord();
+            const pitv = this.pitv_from_chord();
             pitv.T = value;
             this.apply_pitv(pitv);
         }
         get v() {
-            let pitv = this.pitv_from_chord();
-            return pitv.V;
+            return this.pitv_from_chord().V;
         }
         set v(value) {
-            let pitv = this.pitv_from_chord();
+            const pitv = this.pitv_from_chord();
             pitv.V = value;
             this.apply_pitv(pitv);
         }
@@ -401,7 +991,7 @@ For more complete documentation, see PLSYSTEM.md.
      */
     PLSystem.Word = class {
         constructor(text) {
-            this.text = text.trim();
+            this.text = PLSystem.normalize_item_text(text);
             this.actual_parameter_values = [];
             if (PLSystem.is_legacy_word_text(this.text)) {
                 PLSystem.parse_legacy_word(this, this.text);
@@ -476,15 +1066,11 @@ For more complete documentation, see PLSYSTEM.md.
             this.add_condition(condition_, production_);
         }
         add_condition(condition_, production_) {
+            PLSystem.require_production_terminator(production_, 'rule successor');
             let production = [];
-            let words = production_.split(';');
+            let words = PLSystem.split_production(production_);
             for (let i = 0; i < words.length; i++) {
-                let word = words[i];
-                if (typeof word !== "undefined" && word !== null) {
-                    if (word.length > 0) {
-                        production.push(new PLSystem.Word(word));
-                    }
-                }
+                production.push(new PLSystem.Word(words[i]));
             }
             this.productions_for_conditions[condition_] = production;
         }
@@ -500,8 +1086,8 @@ For more complete documentation, see PLSYSTEM.md.
         try {
             let result = eval?.(code);
             return result;
-        } catch (x) {
-            console.log(x);
+        } catch (err) {
+            throw err;
         }
     }
 
@@ -586,7 +1172,8 @@ For more complete documentation, see PLSYSTEM.md.
                 return turtle_;
             };
             this.add_command('Assign(dimension, value)', function (lsystem, turtle, dimension, value) {
-                turtle.note[dimension] = value;
+                // Embind Event has no JS [i] / .data; use get*/set* (see chordl_set_note_dim).
+                chordl_set_note_dim(turtle.note, dimension, value);
                 return turtle;
             });
             this.add_command('Scale(dimension, value)', function (lsystem, turtle, dimension, value) {
@@ -594,18 +1181,29 @@ For more complete documentation, see PLSYSTEM.md.
                 return turtle;
             });
             this.add_command('Move(dimension, value)', function (lsystem, turtle, dimension, value) {
-                turtle.note[dimension] += value;
+                chordl_set_note_dim(
+                    turtle.note, dimension,
+                    chordl_note_dim(turtle.note, dimension) + value);
                 return turtle;
             });
             this.add_command('Steps(s)', function (lsystem, turtle, s) {
-                orientation_ = numeric.mul(turtle.orientation, s);
-                orientation_ = numeric.mul(orientation_, turtle.magnitude);
-                turtle.note.data = numeric.add(turtle.note.data, orientation_);
+                for (let i = 0; i < PLSystem.NOTE_MOTION_DIMENSIONS; i++) {
+                    const delta = s * turtle.magnitude[i] * turtle.orientation[i];
+                    if (delta !== 0) {
+                        chordl_set_note_dim(
+                            turtle.note, i, chordl_note_dim(turtle.note, i) + delta);
+                    }
+                }
                 return turtle;
             });
             this.add_command('Step()', function (lsystem, turtle) {
-                let scaled_direction = numeric.mul(turtle.orientation, turtle.magnitude);
-                turtle.note.data = numeric.add(turtle.note.data, scaled_direction);
+                for (let i = 0; i < PLSystem.NOTE_MOTION_DIMENSIONS; i++) {
+                    const delta = turtle.magnitude[i] * turtle.orientation[i];
+                    if (delta !== 0) {
+                        chordl_set_note_dim(
+                            turtle.note, i, chordl_note_dim(turtle.note, i) + delta);
+                    }
+                }
                 return turtle;
             });
             // http://wscg.zcu.cz/wscg2004/Papers_2004_Short/N29.pdf: main rotations.
@@ -697,91 +1295,77 @@ For more complete documentation, see PLSYSTEM.md.
              * Assign the parameters P, I, T, and V to the current turtle state.
              */
             this.add_command('PitvAssign(P, I, T, V)', function (lsystem, turtle, P, I, T, V) {
-                turtle.chord = lsystem.pitv.toChord(P, I, T, V, turtle.chord).revoicing;
+                turtle.chord = PLSystem.pitv_to_chord(lsystem.pitv, P, I, T, V);
+                turtle.voiced_chord = null;
                 return turtle;
             });
             /**
              * Add the parameters P, I, T, and V to the current turtle state.
              */
             this.add_command('PitvMove(P, I, T, V', function (lsystem, turtle, P, I, T, V) {
-                let pitv = lsystem.pitv.fromChord(turtle.chord);
+                let pitv = PLSystem.pitv_from_chord(lsystem.pitv, turtle.chord);
                 pitv.P += P;
                 pitv.I += I;
                 pitv.T += T;
                 pitv.V += V;
-                turtle.chord = lsystem.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, turtle.chord).revoicing;
+                turtle.chord = PLSystem.pitv_to_chord(lsystem.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+                turtle.voiced_chord = null;
                 return turtle;
             });
-            /**
-             * Assign the parameter P to the current turtle state.
-             */
             this.add_command('PAssign(P)', function (lsystem, turtle, P) {
-                let pitv = lsystem.pitv.fromChord(turtle.chord);
+                let pitv = PLSystem.pitv_from_chord(lsystem.pitv, turtle.chord);
                 pitv.P = P;
-                turtle.chord = lsystem.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, turtle.chord).revoicing;
+                turtle.chord = PLSystem.pitv_to_chord(lsystem.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+                turtle.voiced_chord = null;
                 return turtle;
             });
-            /**
-             * Add the parameter P to the current turtle state.
-             */
             this.add_command('PMove(P)', function (lsystem, turtle, P) {
-                let pitv = lsystem.pitv.fromChord(turtle.chord);
+                let pitv = PLSystem.pitv_from_chord(lsystem.pitv, turtle.chord);
                 pitv.P += P;
-                turtle.chord = lsystem.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, turtle.chord).revoicing;
+                turtle.chord = PLSystem.pitv_to_chord(lsystem.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+                turtle.voiced_chord = null;
                 return turtle;
             });
-            /**
-             * Assign the parameter I to the current turtle state.
-             */
             this.add_command('IAssign(I)', function (lsystem, turtle, I) {
-                let pitv = lsystem.pitv.fromChord(turtle.chord);
+                let pitv = PLSystem.pitv_from_chord(lsystem.pitv, turtle.chord);
                 pitv.I = I;
-                turtle.chord = lsystem.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, turtle.chord).revoicing;
+                turtle.chord = PLSystem.pitv_to_chord(lsystem.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+                turtle.voiced_chord = null;
                 return turtle;
             });
-            /**
-             * Add the parameter I to the current turtle state.
-             */
             this.add_command('IMove(I)', function (lsystem, turtle, I) {
-                let pitv = lsystem.pitv.fromChord(turtle.chord);
+                let pitv = PLSystem.pitv_from_chord(lsystem.pitv, turtle.chord);
                 pitv.I += I;
-                turtle.chord = lsystem.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, turtle.chord).revoicing;
+                turtle.chord = PLSystem.pitv_to_chord(lsystem.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+                turtle.voiced_chord = null;
                 return turtle;
             });
-            /**
-             * Assign the parameter T to the current turtle state.
-             */
             this.add_command('TAssign(T)', function (lsystem, turtle, T) {
-                let pitv = lsystem.pitv.fromChord(turtle.chord);
+                let pitv = PLSystem.pitv_from_chord(lsystem.pitv, turtle.chord);
                 pitv.T = T;
-                turtle.chord = lsystem.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, turtle.chord).revoicing;
+                turtle.chord = PLSystem.pitv_to_chord(lsystem.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+                turtle.voiced_chord = null;
                 return turtle;
             });
-            /**
-             * Add the parameter T to the current turtle state.
-             */
             this.add_command('TMove(T)', function (lsystem, turtle, T) {
-                let pitv = lsystem.pitv.fromChord(turtle.chord);
+                let pitv = PLSystem.pitv_from_chord(lsystem.pitv, turtle.chord);
                 pitv.T += T;
-                turtle.chord = lsystem.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, turtle.chord).revoicing;
+                turtle.chord = PLSystem.pitv_to_chord(lsystem.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+                turtle.voiced_chord = null;
                 return turtle;
             });
-            /**
-             * Assign the parameter V to the current turtle state.
-             */
             this.add_command('VAssign(V)', function (lsystem, turtle, V) {
-                let pitv = lsystem.pitv.fromChord(turtle.chord);
+                let pitv = PLSystem.pitv_from_chord(lsystem.pitv, turtle.chord);
                 pitv.V = V;
-                turtle.chord = lsystem.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, turtle.chord).revoicing;
+                turtle.chord = PLSystem.pitv_to_chord(lsystem.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+                turtle.voiced_chord = null;
                 return turtle;
             });
-            /**
-             * Add the parameter V to the current turtle state.
-             */
             this.add_command('VMove(V)', function (lsystem, turtle, V) {
-                let pitv = lsystem.pitv.fromChord(turtle.chord);
+                let pitv = PLSystem.pitv_from_chord(lsystem.pitv, turtle.chord);
                 pitv.V += V;
-                turtle.chord = lsystem.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, turtle.chord).revoicing;
+                turtle.chord = PLSystem.pitv_to_chord(lsystem.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+                turtle.voiced_chord = null;
                 return turtle;
             });
             /**
@@ -887,9 +1471,12 @@ For more complete documentation, see PLSYSTEM.md.
             return result;
         }
         apply_pitv_component(lsystem, turtle, component, operation, value) {
-            let pitv = lsystem.pitv.fromChord(turtle.chord);
-            pitv[component] = this.apply_arithmetic_scalar(pitv[component], operation, value, component.toLowerCase());
-            turtle.chord = lsystem.pitv.toChord(pitv.P, pitv.I, pitv.T, pitv.V, turtle.chord).revoicing;
+            let pitv = PLSystem.pitv_from_chord(lsystem.pitv, turtle.chord);
+            pitv[component] = this.apply_arithmetic_scalar(
+                pitv[component], operation, value, component.toLowerCase());
+            turtle.chord = PLSystem.pitv_to_chord(
+                lsystem.pitv, pitv.P, pitv.I, pitv.T, pitv.V);
+            turtle.voiced_chord = null;
             return turtle;
         }
         assign_note_fields(turtle, values, operation) {
@@ -933,36 +1520,31 @@ For more complete documentation, see PLSYSTEM.md.
             let operation = word.operator;
             if (object_name === 'n') {
                 if (operation === '=' && args.length === 7) {
-                    turtle = this.assign_note_fields(turtle, args, '=');
-                    let note = turtle.note.clone();
-                    if (turtle.chord !== null) {
-                        note.chord = turtle.chord.clone();
-                    }
-                    this.score.append_event(note);
-                    return turtle;
+                    return this.assign_note_fields(turtle, args, '=');
                 }
                 if (args.length >= 2) {
                     let dimension = args[0];
                     let value = args[1];
+                    let current = chordl_note_dim(turtle.note, dimension);
                     if (operation === '=') {
-                        turtle.note[dimension] = value;
+                        chordl_set_note_dim(turtle.note, dimension, value);
                     } else if (operation === '+') {
-                        turtle.note[dimension] += value;
+                        chordl_set_note_dim(turtle.note, dimension, current + value);
                     } else if (operation === '-') {
-                        turtle.note[dimension] -= value;
+                        chordl_set_note_dim(turtle.note, dimension, current - value);
                     } else if (operation === '*') {
-                        turtle.note[dimension] *= value;
+                        chordl_set_note_dim(turtle.note, dimension, current * value);
                     } else if (operation === '/') {
-                        turtle.note[dimension] /= value;
+                        chordl_set_note_dim(turtle.note, dimension, current / value);
                     } else if (operation === '^') {
-                        turtle.note[dimension] = Math.pow(turtle.note[dimension], value);
+                        chordl_set_note_dim(turtle.note, dimension, Math.pow(current, value));
                     }
                 }
                 return turtle;
             }
             if (object_name === 'o') {
                 if (operation === '=' && args.length === 1) {
-                    let vector = PLSystem.parse_vector_literal(args[0]);
+                    let vector = PLSystem.parse_vector_literal(word.actual_parameter_expressions[0]);
                     if (vector !== null) {
                         turtle.orientation = vector;
                     }
@@ -973,28 +1555,41 @@ For more complete documentation, see PLSYSTEM.md.
             }
             if (object_name === 'm') {
                 if (operation === '=' && args.length === 1) {
-                    let vector = PLSystem.parse_vector_literal(args[0]);
+                    let vector = PLSystem.parse_vector_literal(word.actual_parameter_expressions[0]);
                     if (vector !== null) {
                         turtle.magnitude = vector;
                     }
                 } else if (args.length >= 2) {
                     let dimension = args[0];
                     let value = args[1];
-                    if (operation === '*') {
-                        turtle.magnitude[dimension] = value;
-                    } else {
-                        turtle.magnitude = this.apply_arithmetic_array(turtle.magnitude, operation, value, dimension, object_name);
-                    }
+                    // All operators (including *) apply in place via
+                    // apply_arithmetic_array, so `m * dim, v` is magnitude[dim] *= v,
+                    // consistent with `m / dim, v` (magnitude[dim] /= v).
+                    turtle.magnitude = this.apply_arithmetic_array(turtle.magnitude, operation, value, dimension, object_name);
                 }
                 return turtle;
             }
             if (object_name === 'c') {
+                let mutated = false;
                 if (operation === '=' && args.length === 1) {
-                    let vector = PLSystem.parse_vector_literal(args[0]);
+                    let vector = PLSystem.parse_vector_literal(word.actual_parameter_expressions[0]);
                     if (vector !== null) {
                         turtle.chord = PLSystem.chord_from_pitches(vector);
+                        mutated = true;
                     }
+                } else if (args.length === 1 && operation !== '=') {
+                    // Scalar on all pitches only: `c + 20;` transposes every voice.
+                    const value = args[0];
+                    const n = turtle.chord.voices();
+                    for (let i = 0; i < n; i++) {
+                        const current = turtle.chord.getPitch(i);
+                        turtle.chord.setPitch(
+                            i,
+                            this.apply_arithmetic_scalar(current, operation, value, object_name));
+                    }
+                    mutated = true;
                 } else if (args.length >= 2) {
+                    // Per-voice: `c + voice, x;`
                     let index = args[0];
                     let value = args[1];
                     if (operation === '=') {
@@ -1003,12 +1598,18 @@ For more complete documentation, see PLSYSTEM.md.
                         let current = turtle.chord.getPitch(index);
                         turtle.chord.setPitch(index, this.apply_arithmetic_scalar(current, operation, value, object_name));
                     }
+                    mutated = true;
+                }
+                if (mutated) {
+                    // Re-factor through PITV so p/i/t/v reflect the new pitches.
+                    turtle.chord = PLSystem.chord_resync_pitv(this.pitv, turtle.chord);
+                    turtle.voiced_chord = null;
                 }
                 return turtle;
             }
             if (object_name === 's') {
                 if (operation === '=' && args.length === 1) {
-                    let vector = PLSystem.parse_vector_literal(args[0]);
+                    let vector = PLSystem.parse_vector_literal(word.actual_parameter_expressions[0]);
                     if (vector !== null) {
                         turtle.scale = PLSystem.scale_from_pitches(vector);
                     }
@@ -1019,9 +1620,16 @@ For more complete documentation, see PLSYSTEM.md.
                 if (args.length >= 1) {
                     let value = args[0];
                     if (operation === '=') {
-                        turtle.degree = PLSystem.round_if_discrete('d', value);
+                        turtle.degree = PLSystem.equivalent_degree(
+                            turtle.scale,
+                            PLSystem.round_if_discrete('d', value));
                     } else {
-                        turtle.degree = this.apply_arithmetic_scalar(turtle.degree, operation, value, 'd');
+                        const current = (typeof turtle.degree === 'number' && Number.isFinite(turtle.degree))
+                            ? turtle.degree
+                            : 1;
+                        turtle.degree = PLSystem.equivalent_degree(
+                            turtle.scale,
+                            this.apply_arithmetic_scalar(current, operation, value, 'd'));
                     }
                 }
                 return turtle;
@@ -1053,7 +1661,8 @@ For more complete documentation, see PLSYSTEM.md.
                 this.score.insertFunctionalHarmony(
                     time, turtle.scale, turtle.degree, voices_arg, mode, range);
                 const voice_count = voices_arg > 0 ? voices_arg : turtle.chord.voices();
-                turtle.prior_chord = turtle.scale.chord(turtle.degree, voice_count).clone();
+                turtle.prior_chord = PLSystem.chord_at_scale_degree(
+                    turtle.scale, turtle.degree, voice_count).clone();
             } else if (typeof this.score.insertChordWithMode === 'function') {
                 const reference = chord || turtle.chord;
                 this.score.insertChordWithMode(time, reference, mode, voices_arg, range);
@@ -1069,8 +1678,15 @@ For more complete documentation, see PLSYSTEM.md.
             let args = word.actual_parameter_values;
             switch (word.builtin_name) {
                 case 'F': {
-                    let scaled_direction = numeric.mul(turtle.orientation, turtle.magnitude);
-                    turtle.note.data = numeric.add(turtle.note.data, scaled_direction);
+                    const steps = (args.length >= 1 && typeof args[0] === 'number'
+                        && Number.isFinite(args[0])) ? args[0] : 1;
+                    for (let i = 0; i < PLSystem.NOTE_MOTION_DIMENSIONS; i++) {
+                        const delta = steps * turtle.magnitude[i] * turtle.orientation[i];
+                        if (delta !== 0) {
+                            chordl_set_note_dim(
+                                turtle.note, i, chordl_note_dim(turtle.note, i) + delta);
+                        }
+                    }
                     return turtle;
                 }
                 case 'R': {
@@ -1093,8 +1709,14 @@ For more complete documentation, see PLSYSTEM.md.
                     return turtle;
                 }
                 case 'Wc': {
-                    CsoundAC.insert(this.score, turtle.chord, turtle.note.getTime());
-                    turtle.prior_chord = turtle.chord.clone();
+                    // Prefer octavewise-voiced chord when present (set by Revoicing*).
+                    const chord = turtle.voiced_chord || turtle.chord;
+                    for (let i = 0; i < chord.voices(); i++) {
+                        const event = turtle.note.clone();
+                        event.setKey(chord.getPitch(i));
+                        this.score.append_event(event);
+                    }
+                    turtle.prior_chord = chord.clone();
                     return turtle;
                 }
                 case 'Wcd': {
@@ -1110,34 +1732,59 @@ For more complete documentation, see PLSYSTEM.md.
                     return this.insert_harmony(turtle, turtle.chord, 'Hc', voices);
                 }
                 case 'Hcv': {
-                    return this.insert_harmony(turtle, turtle.chord, 'Hcv');
+                    let voices = args.length > 0 ? args[0] : turtle.chord.voices();
+                    return this.insert_harmony(turtle, turtle.chord, 'Hcv', voices);
                 }
                 case 'Hcs': {
-                    return this.insert_harmony(turtle, turtle.chord, 'Hcs');
+                    let voices = args.length > 0 ? args[0] : turtle.chord.voices();
+                    return this.insert_harmony(turtle, turtle.chord, 'Hcs', voices);
                 }
                 case 'Hd': {
                     let voices = args.length > 0 ? args[0] : turtle.chord.voices();
                     return this.insert_harmony(turtle, null, 'Hd', voices);
+                }
+                case 'Hs': {
+                    // ChordLindenmayer (Sc P): harmony timeline for conform / voiceleading.
+                    this.score.insertChord(turtle.note.getTime(), turtle.scale);
+                    turtle.prior_chord = turtle.scale.clone();
+                    return turtle;
+                }
+                case 'Cd': {
+                    // `Cd voices;` — set turtle.chord from scale at turtle.degree.
+                    let voices = args.length > 0 ? args[0] : turtle.chord.voices();
+                    const degree = PLSystem.ensure_turtle_degree(turtle);
+                    turtle.chord = PLSystem.chord_at_scale_degree(turtle.scale, degree, voices);
+                    return turtle;
+                }
+                case 'C+': {
+                    // Add one voice to turtle.chord (bass doubled / eOP).
+                    turtle.chord = chordl_add_voice(turtle.chord);
+                    return turtle;
+                }
+                case 'seed': {
+                    // ChordLindenmayer (seed P value).
+                    if (args.length > 0) {
+                        PLSystem.seed_random(args[0]);
+                    }
+                    return turtle;
                 }
                 case 'Hds': {
                     let voices = args.length > 0 ? args[0] : turtle.chord.voices();
                     return this.insert_harmony(turtle, null, 'Hds', voices);
                 }
                 case 'M': {
+                    // ChordLindenmayer (M Sc voices choice).
                     if (args.length > 0) {
-                        let voices = args.length > 1 ? args[1] : turtle.chord.voices();
-                        let modulations = turtle.scale.modulations_for_voices(turtle.chord, voices);
-                        if (modulations.length > 0) {
-                            let index = args[0];
-                            while (index < 0) {
-                                index += modulations.length;
-                            }
-                            while (index >= modulations.length) {
-                                index -= modulations.length;
-                            }
-                            turtle.scale = modulations[index];
-                        } else {
-                            console.warn('No modulation is possible for the current scale and chord.');
+                        let voices = args.length > 1 ? args[0] : turtle.chord.voices();
+                        let choice = args.length > 1 ? args[1] : args[0];
+                        const result = PLSystem.modulate_scale(turtle, voices, choice);
+                        if (result.newScale != null) {
+                            turtle.scale = result.newScale;
+                        }
+                        try {
+                            PLSystem.log_modulation('M', result.succeeded, turtle, result.details, result.scaleText);
+                        } catch (logErr) {
+                            PLSystem.log_to_csound(`M: log error (${logErr.message || logErr})`);
                         }
                     }
                     return turtle;
@@ -1206,6 +1853,42 @@ For more complete documentation, see PLSYSTEM.md.
             this.chord_score = this.score;
             this.turtle.pitv = this.pitv;
         }
+        /**
+         * ChordLindenmayer::generateLocally post-process after writeScore:
+         * rescale KEY into range, conform, tie (only at end), fixStatus.
+         *
+         * During generation, KEY is never wrapped; register arcs are preserved until
+         * this rescale step. Do not tie before rescale — overlapping ties would lock
+         * pitches. Harmony (conformToChords) runs only after rescale; tying is last.
+         *
+         * @param {boolean} [octave_equivalence=true]
+         * @param {object} [options]
+         * @param {boolean} [options.rescaleKey=true] rescale KEY before conform
+         * @param {number} [options.keyMinimum=0] target minimum MIDI key
+         * @param {number} [options.keyRange] target span (default pitv.range)
+         * @param {boolean} [options.keyRescaleMinimum=true]
+         * @param {boolean} [options.keyRescaleRange=true]
+         */
+        applyChordLindenmayerPostProcess(octave_equivalence = true, options = {}) {
+            const opts = options || {};
+            const rescaleKey = opts.rescaleKey !== false;
+            const pitvRange = (this.pitv && Number.isFinite(this.pitv.range) && this.pitv.range > 0)
+                ? this.pitv.range
+                : 84;
+            const keyMinimum = (opts.keyMinimum != null) ? opts.keyMinimum : 0;
+            const keyRange = (opts.keyRange != null) ? opts.keyRange : pitvRange;
+            const keyRescaleMinimum = opts.keyRescaleMinimum !== false;
+            const keyRescaleRange = opts.keyRescaleRange !== false;
+
+            this.score.sort();
+            if (rescaleKey && keyRange > 0) {
+                PLSystem.rescale_score_dimension(
+                    this.score, 4, keyRescaleMinimum, keyRescaleRange, keyMinimum, keyRange);
+            }
+            this.score.conformToChords(false, octave_equivalence);
+            this.score.tieOverlappingNotes();
+            PLSystem.fix_status(this.score);
+        }
         evaluate_actual_parameter_expressions(parent_word, child_word) {
             try {
                 let prologue = 'let iteration = ' + this.iteration + ';';
@@ -1232,13 +1915,11 @@ For more complete documentation, see PLSYSTEM.md.
             }
         }
         set_axiom(text) {
+            PLSystem.require_production_terminator(text, 'axiom');
             this.axiom.length = 0;
-            let words = text.split(';');
+            let words = PLSystem.split_production(text);
             for (let i = 0; i < words.length; i++) {
-                let word = words[i];
-                if (word.length > 0) {
-                    this.axiom.push(new PLSystem.Word(word));
-                }
+                this.axiom.push(new PLSystem.Word(words[i]));
             }
         }
         set_turtle(turtle_) {
@@ -1252,6 +1933,7 @@ For more complete documentation, see PLSYSTEM.md.
             this.formal_parameters_for_commands[word.key] = formal_parameters;
         }
         add_rule(word_, condition, production) {
+            PLSystem.require_item_terminator(word_, 'rule predecessor');
             let word = new PLSystem.Word(word_);
             this.register_formal_parameters_for_item(word);
             let rule = this.rule_for_word(word);
@@ -1299,6 +1981,7 @@ For more complete documentation, see PLSYSTEM.md.
                 working_turtle.pitv = this.pitv;
                 for (wordIndex = 0; wordIndex < current_production.length; wordIndex++) {
                     let word = current_production[wordIndex];
+                    this.evaluate_actual_parameter_expressions(null, word);
                     working_turtle = this.invoke_command(word, working_turtle);
                 }
                 this.turtle = working_turtle;
@@ -1332,15 +2015,133 @@ For more complete documentation, see PLSYSTEM.md.
          * Conforms the pitch of each event in this,
          * to the closest pitch-class in its chord.
          */
-        conformToChords() {
+        conformToChords(tie_overlaps = true, octave_equivalence = true) {
             this.score.sort();
-            this.score.conformToChords(true, true);
+            this.score.conformToChords(tie_overlaps, octave_equivalence);
             
             //     if (event.status == 144 && event.chord !== null) {
             //         ChordSpace.conformToChord(event, event.chord, false);
             //     }
             // });
         }
+        /**
+         * Register ChordLindenmayer custom commands (Cd, UniV, Revoicing, …).
+         * @param {object} [options] unused; kept for call-site compatibility.
+         */
+        register_chordlindenmayer_commands(options) {
+            PLSystem.register_chordlindenmayer_commands(this, options);
+        }
+    };
+
+    //////////////////////////////////////////////////////////////////////////////
+    // ChordLindenmayer port (generator-2 → PLSystem grammar)
+    //////////////////////////////////////////////////////////////////////////////
+
+    PLSystem.CHORDL_DURATION_FACTOR = 2.5;
+    PLSystem.CHORDL_DURATION_MINIMUM = 1.5;
+
+    function chordl_note_dim(note, dim) {
+        switch (dim) {
+            case 0: return note.getTime();
+            case 1: return note.getDuration();
+            case 2: return note.getStatus();
+            case 3: return note.getInstrument();
+            case 4: return note.getKey();
+            case 5: return note.getVelocity();
+            case 6: return note.getPan();
+            default: return 0;
+        }
+    }
+
+    function chordl_set_note_dim(note, dim, value) {
+        switch (dim) {
+            case 0: note.setTime(value); break;
+            case 1: note.setDuration(value); break;
+            case 2: note.setStatus(value); break;
+            case 3: note.setInstrument(value); break;
+            case 4: note.setKey(value); break;
+            case 5: note.setVelocity(value); break;
+            case 6: note.setPan(value); break;
+        }
+    }
+
+    /** Voicing index for ChordL (matches C++ turtle.voicing; not full PITV decomposition). */
+    function chordl_default_pitv(V) {
+        return { P: 0, I: 0, T: 0, V: Number.isFinite(V) ? V : 1 };
+    }
+
+    /**
+     * ChordL revoicing: octavewiseRevoicing only (see ChordLindenmayer::chordOperation W).
+     * Do not call PITV fromChord/toChord here — wasm aborts on non-OP working chords.
+     *
+     * When UniV recorded its sampling interval (V_lo/V_hi), the sampled V is mapped
+     * proportionally onto the chord's actual voicing count. Otherwise the raw index
+     * (mod count, as in C++) only reaches the first few — lowest, most compact —
+     * voicings, which piles all chords into a narrow low band of the register.
+     */
+    function chordl_revoicing(lsys, chord, pitv_obj) {
+        const pitv_config = lsys && lsys.pitv;
+        const range = pitv_config ? Math.floor(pitv_config.range) : 84;
+        if (typeof CsoundAC === 'undefined'
+            || typeof CsoundAC.octavewiseRevoicing !== 'function') {
+            return chord;
+        }
+        let V = Math.floor(pitv_obj.V);
+        if (typeof CsoundAC.octavewiseRevoicings === 'function'
+            && Number.isFinite(pitv_obj.V_lo) && Number.isFinite(pitv_obj.V_hi)
+            && pitv_obj.V_hi > pitv_obj.V_lo) {
+            const count = CsoundAC.octavewiseRevoicings(chord, range);
+            if (count > 0) {
+                const fraction = (pitv_obj.V - pitv_obj.V_lo) / (pitv_obj.V_hi - pitv_obj.V_lo);
+                V = Math.min(count - 1, Math.max(0, Math.floor(fraction * count)));
+            }
+        }
+        return CsoundAC.octavewiseRevoicing(chord, V, range);
+    }
+
+    /** Ensure turtle.chordl_pitv exists (plain JS object; pitv.V is the voicing index). */
+    function chordl_pitv_from_turtle(turtle) {
+        if (!turtle.chordl_pitv) {
+            turtle.chordl_pitv = chordl_default_pitv(1);
+        }
+        if (typeof turtle.chordl_pitv.V !== 'number' || !Number.isFinite(turtle.chordl_pitv.V)) {
+            turtle.chordl_pitv.V = 1;
+        }
+        return turtle.chordl_pitv;
+    }
+
+    function chordl_add_voice(chord) {
+        return PLSystem.chord_add_octave_doubling(chord);
+    }
+
+    PLSystem.prepare_chordl_turtle = function (turtle) {
+        chordl_pitv_from_turtle(turtle);
+        PLSystem.ensure_turtle_degree(turtle);
+        return turtle;
+    };
+
+    /**
+     * ChordLindenmayer custom commands used by cloud5-example-score-generator-5.
+     * Builtin grammar handles n/o/m/c/s/d/p/i/t and inserts; these cover the rest.
+     */
+    PLSystem.register_chordlindenmayer_commands = function (lsys, options) {
+        options = options || {};
+
+        // Cd is a builtin: `Cd voices;` (see interpret_grammar_builtin).
+
+        lsys.add_command('UniV(num lo, num hi)', function (lsys_, turtle, lo, hi) {
+            chordl_pitv_from_turtle(turtle);
+            turtle.chordl_pitv.V = PLSystem.random_uniform(lo, hi);
+            turtle.chordl_pitv.V_lo = lo;
+            turtle.chordl_pitv.V_hi = hi;
+            return turtle;
+        });
+
+        lsys.add_command('Revoicing()', function (lsys_, turtle) {
+            const pitv = chordl_pitv_from_turtle(turtle);
+            turtle.voiced_chord = chordl_revoicing(lsys_, turtle.chord, pitv);
+            return turtle;
+        });
     };
 
     //////////////////////////////////////////////////////////////////////////////

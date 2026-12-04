@@ -41,7 +41,7 @@ Object         ::= "n" | "o" | "m" | "c" | "s" | "d"
                  | "p" | "i" | "t" | "v" ;
 Operator       ::= "=" | "+" | "-" | "*" | "/" | "^";
 BuiltinCommand ::= "R"   [ArgumentList]
-                 | "F"
+                 | "F"   [ArgumentList]
                  | "T"   [ArgumentList]
                  | "I"
                  | "Wn"
@@ -52,6 +52,9 @@ BuiltinCommand ::= "R"   [ArgumentList]
                  | "Hcs"
                  | "Hd"
                  | "Hds"
+                 | "Hs"
+                 | "Cd"  [ArgumentList]
+                 | "C+"
                  | "Q"   [ArgumentList]
                  | "K"
                  | "M"   [ArgumentList]
@@ -73,7 +76,8 @@ points in a vector space, with implied harmonies; in fact, `PLSystem` defines
 several ways of working with harmony:
 
 - Matrix/vector arithmetic on `Turtle.note` and `Turtle.chord` using 
-  `Turtle.orientation` and `Turtle.magnitude`.
+  `Turtle.orientation` and `Turtle.magnitude`, plus scalar arithmetic on the 
+  pitches of `Turtle.chord` (`c + x;`, etc.).
 - Neo-Riemannian transformations of `Turtle.chord`, including actions of the 
   Generalized Contextual Group.
 - Actions of `Turtle.chord_space_group` on `Turtle.chord`.
@@ -85,6 +89,14 @@ several ways of working with harmony:
 `CsoundAC.Chord` instances, i.e. a "harmony", that can be applied to harmonize 
 the notes of the score. Flags added to the Chords in the timeline indicate how 
 notes are to be conformed to those chords.
+
+**KEY during generation and post-process:** `n + 4` / `Nk` and other turtle motion
+may move KEY freely (no modulus wrap). After `generate()` has finished all
+iterations, call `applyChordLindenmayerPostProcess()`: it **linearly rescales KEY**
+into `[keyMinimum, keyMinimum + keyRange]` (defaults: `0` and `pitv.range`),
+then runs `conformToChords`, then **ties overlapping notes** (only at the end).
+Register arcs from the grammar are preserved by the rescale; harmony is applied
+only after keys are brought into range. Do not wrap or tie keys during generation.
 
 `PLSystem.chord_space_group` is a group in which all equally tempered Chords 
 within a given range of pitches can be represented by the orthogonal 
@@ -108,6 +120,13 @@ involve factoring the chord into `P`, `I`, `T`, and `V`, performing the
 operation, and then re-composing the chord from the new `P`, `I`, `T`, and 
 `V`.
 
+Before factoring, `PLSystem` snaps the turtle chord to the equal-temperament 
+lattice with `eET(pitv.g)` and adjusts voice count to `pitv.N` (octave 
+doubling / undoubling). Continuous or off-lattice pitches are not valid PITV 
+inputs. Arithmetic on `c` (assign or scalar/per-voice pitch ops) always 
+re-factors and recomposes through PITV afterward, so subsequent `p`/`i`/`t`/`v` 
+commands see the updated indices.
+
 Voice-leading means producing a new chord of the specified pitch-class set as 
 the smoothest voice-leading from the currently sounding notes in the score, 
 omitting parallel fifths, thus ignoring the `V` element of `{P, I, T, V}`.
@@ -115,7 +134,11 @@ omitting parallel fifths, thus ignoring the `V` element of `{P, I, T, V}`.
 A `PLSystem.Rule` is created by giving a predecessor pattern, an optional 
 conditional expression, and a successor word.
 
-`PLSystem.add_rule("predecessor", [ "condition", ] "successor_word");`
+`PLSystem.add_rule("predecessor;", [ "condition", ] "successor;");`
+
+Each item, rule predecessor, axiom, and successor production must end with `;`.
+The parser strips that terminator before reading arguments, so formal parameters
+such as `x` in `n = t0, d1, s2, c3, k4, v5, x6;` are recognized correctly.
 
 Item names are JavaScript identifiers or reserved command names. A word is a 
 sequence of semicolon-terminated items. Each item is either rewritten by a 
@@ -156,8 +179,10 @@ nearest integer.
 
   - Assign: 
     - `n = dimension, value;`
-    - `n = t, d, s, c, k, v, x;` assigns note fields and writes a note event.
-    - `c = {pitch};`
+    - `n = t, d, s, c, k, v, x;` assigns note fields on `Turtle.note` (use `Wn;` to write the note to the score).
+    - `c = {pitch};` replaces `Turtle.chord` with the given pitches, then
+      re-factors through PITV so `p`/`i`/`t`/`v` match.
+    - `c = voice, pitch;` sets one voice of `Turtle.chord` (then PITV re-factor).
     - `s = {pitch};`
     - `d = degree;`
     - `p = x;`
@@ -166,6 +191,10 @@ nearest integer.
     - `v = x;`
   - Add (means `+=`): 
     - `n + dimension, x;`
+    - `c + x;` adds `x` semitones to every pitch of `Turtle.chord` (raw MIDI
+      transposition of all voices), then re-factors the chord through PITV so
+      `p`/`i`/`t`/`v` update to the new chord.
+    - `c + voice, x;` adds `x` to one voice only (then same PITV re-factor).
     - `d + steps;`
     - `p + x;`
     - `i + x;`
@@ -173,6 +202,8 @@ nearest integer.
     - `v + x;`
   - Subtract (means `-=`): 
     - `n - dimension, x;`
+    - `c - x;` subtracts `x` from every pitch of `Turtle.chord` (then PITV re-factor).
+    - `c - voice, x;`
     - `d - steps;`
     - `p - x;`
     - `i - x;`
@@ -180,8 +211,9 @@ nearest integer.
     - `v - x;`
   - Multiply (means `*=`): 
     - `n * dimension, x;`
-    - `m * dimension, x;` sets `Turtle.magnitude[dimension]` to `x` (equivalent to 
-      legacy `Scale(dimension, x)`).
+    - `c * x;` multiplies every pitch of `Turtle.chord` by `x` (then PITV re-factor).
+    - `c * voice, x;`
+    - `m * dimension, x;` multiplies `Turtle.magnitude[dimension]` by `x`.
     - `d * steps;` 
     - `p * x;`
     - `i * x;`
@@ -189,6 +221,8 @@ nearest integer.
     - `v * x;`
   - Divide (means `/=`): 
     - `n / dimension, x;`
+    - `c / x;` divides every pitch of `Turtle.chord` by `x` (then PITV re-factor).
+    - `c / voice, x;`
     - `d / steps;` 
     - `p / x;`
     - `i / x;`
@@ -196,6 +230,8 @@ nearest integer.
     - `v / x;`
   - Exponentiate (means `^=`): 
     - `n ^ dimension, exponent;`
+    - `c ^ x;` raises every pitch of `Turtle.chord` to the power `x` (then PITV re-factor).
+    - `c ^ voice, x;`
     - `d ^ exponent;` 
     - `p ^ exponent;`
     - `i ^ exponent;`
@@ -203,10 +239,13 @@ nearest integer.
     - `v ^ exponent;`
   - Rotate:
     - `R from_dimension, to_dimension, radians;`
-  - Move `Turtle.note` along `Turtle.orientation` by `Turtle.magnitude`:
+  - Move `Turtle.note` along `Turtle.orientation` by `Turtle.magnitude`, or 
+    by `Turtle.magnitude * steps`:
     - `F;`
-  - Write `Turtle.note`, notes of `Turtle.chord`, or notes of `Turtle.chord` 
-    with duration into the generated _score_ at the turtle time:
+    - `F steps;`
+  - Write `Turtle.note`, notes of `Turtle.chord` (or `Turtle.voiced_chord` if
+    set by a revoicing step), or notes of `Turtle.chord` with duration into the
+    generated _score_ at the turtle time:
     - `Wn;`
     - `Wc;`
     - `Wcd;`
@@ -218,10 +257,25 @@ nearest integer.
     from currently sounding notes in the score, into the _harmony_ at the 
     turtle time:
     - `Hc;`
+    - `Hc voices;`
     - `Hcv;`
-    - `Hcs;`   
+    - `Hcs;`
+    - `Hcs voices;` gathers notes still playing at the harmony time, then fills
+      to \c voices with the most recently ended notes from the prior segment
+      (scanning backward through the score), voice-leads to the target chord,
+      and conforms pitch-classes while preserving each note's octave register.
     - `Hd;`
     - `Hds;`
+    - `Hs;` inserts `Turtle.scale` into the harmony timeline at the turtle time
+      (for later chord conformation).
+    - `Cd;`
+    - `Cd voices;` sets `Turtle.chord` to the chord of `Turtle.scale` at
+      `Turtle.degree` with the given number of voices (degree is wrapped into
+      the valid range of the scale). With no argument, keeps the current voice
+      count. Does not write notes or harmony. Same ArgumentList style as
+      `Hc voices;` / `F steps;` (no parentheses).
+    - `C+;` adds one voice to `Turtle.chord` (eOP-normalize, append a copy of
+      the bass pitch, eOP again), increasing the chord's voice count.
   - Modulate fron `Turtle.scale` to a new `Turtle.scale` using `Turtle.chord` 
     as the pivot. The system finds all scales in which `Turtle.chord` occurs 
     at some degree, and selects the `i`th scale from that list of possible 
@@ -242,7 +296,8 @@ nearest integer.
     effect.
     - `S function, target_degree;`
     - `S function, target_degree, voices;`
-  - Transpose `Turtle.chord` by `interval` semitones.
+  - Transpose `Turtle.chord` by `interval` semitones (same effect on pitches as
+    `c + interval;`, via `Chord.T`).
     - `T interval;`
   - Invert `Turtle.chord` by reflecting it in the inversion flat of the 
     cyclic region of `OP` to which `Turtle.chord` belongs.
