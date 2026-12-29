@@ -1,123 +1,207 @@
-# csound-wasm
+# cloud-7
 
-Michae Gogins, Edward Costello, Steven Yi, Henri Manson<br>
-https://github.com/gogins<br>
-http://michaelgogins.tumblr.com
+Michael Gogins
 
-## Important Note
+23 December 2026
 
-In order for Csound to use audio, the microphone, and MIDI, the user must 
-grant these permissions for the site hosting Csound to the Web browser 
-(usually by right-clicking on the lock symbol to the left of the URL, or 
-on a permissions icon to the left of the URL).
+[GNU Lesser General Public License, version 2.1](LICENSE)
 
-## Introduction
+[https://github.com/gogins/cloud-7](https://github.com/gogins/cloud-7)
 
-THis directory builds and packages csound-wasm (Csound for WebAssembly), 
-which includes my WebAssembly build of [Csound](https://github.com/csound/csound) 
-and a WebAssembly build of my [Csound Algorithmic Composition](https://github.com/gogins/csound-ac) 
-library. 
+cloud-7 is a static Web application for algorithmic music composition. One HTML page holds a list of pieces, a prompt editor, a Csound editor, Csound 7, CsoundAC, Strudel, a shader canvas, and a three-dimensional piano roll, along with commands for saving generated MIDI and soundfiles. The same page runs in a Web browser served either locally or from GitHub Pages, or in NW.js. The layout is the same on a computer or a phone.
 
-This project has now been ported to Csound version 7. The Csound class in 
-this build is compatible with the Csound API from Csound 6, and much is 
-compatible with the API from Csound 7.
+cloud-7 can take dictation or typing for a prompt, send the prompt to a large language model, and return the result as a new version of a piece. This works on every platform. The model can write, run, and debug Csound, JavaScript, WebGL, and Strudel.
 
-The canonical `@csound/browser` and `@csound/web_audio` projects also offer 
-a WebAssembly build of Csound. I am retaining and will continue to maintain 
-`csound-wasm` because my version of the Csound API is much closer to the 
-original C++ interface, supports printing Csound messages from JavaScript, can 
-be used after simply dropping a few files into a static Web site without 
-requiring rollups, and also remains backwardly compatible with earlier 
-compositions that used this library. As long as this project is easy to 
-maintain, I will continue to support it and use it.
+cloud-7 can also be used without artificial intelligence, like any other Csound front end.
 
-This build uses the new WebAudio AudioWorklet for superior performance with 
-fewer audio issues. Features include:
-
-* A new JavaScript interface to Csound that follows, as exactly as possible,
-  the interface defined by the Csound class in `csound.hpp` and also
-  implemented in CsoundOboe by `csound_oboe.hpp` for the Csound for Android
-  app, and by `csound.node`.
-
-* Additional Csound API methods exposed to JavaScript.
-
-Please log any bug reports or requests for enhancements at
-https://github.com/gogins/csound-extended/issues.
-
-## Changes
-
-See https://github.com/gogins/csound-wasm/commits/develop for the commit log.
+Submit bug reports or suggestions to [https://github.com/gogins/cloud-7/issues](https://github.com/gogins/cloud-7/issues).
 
 ## Installation
 
-Download the latest version of `csound-wasm-{version.zip}` from the 
-[release page here](https://github.com/gogins/csound-extended/releases). Unzip 
-it and it is ready to use.
+### Local Files
 
-## Testing
+A local Web server and NW.js both need the cloud-7 files on the computer.
 
-To validate your build or installation, go the `csound-wasm/web` directory. Execute:
+1. Clone [https://github.com/gogins/cloud-7](https://github.com/gogins/cloud-7), or [download the repository as a ZIP file](https://github.com/gogins/cloud-7/archive/refs/heads/main.zip) and unzip it.
+2. Keep `cloud-7.html`, `package.json`, `deps/`, and the other root files together. That directory is the cloud-7 root.
+
+Choose one way to open cloud-7, then continue with Configuration.
+
+### Web Server is GitHub Pages
+
+1. Open [https://gogins.github.io/cloud-7.html](https://gogins.github.io/cloud-7.html) on a computer, a phone, or another device. The portal at [https://gogins.github.io/](https://gogins.github.io/) also opens cloud-7.
+2. Continue with Configuration. On GitHub Pages, pieces are kept in a GitHub repository.
+
+### Local Web Server
+
+1. Install the files on a computer, as above.
+2. In the cloud-7 root directory, start:
 
 ```
-python3 -m http.server
+python3 server.py
 ```
 
-Then navigate to `http://localhost:8000` and view `minimal.html`. Click on 
-the Play button to validate your installation. Do the same with 
-`trichord_space.html` which uses CsoundAC in addition to Csound.
+3. Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/). The server serves `index.html` at `/`.
+4. Continue with Configuration.
 
-## Building
+The browser uses `@csound/browser`. CsoundAC, Ace, Three.js, and the other page libraries load from `deps/`. **Local** pieces need this server.
 
-If you are simply going to _use_ csound-wasm, download the binary release 
-hosted here. If you are going to _build_ csound-wasm, for example in order to 
-debug or contribute to it, follow these instructions.
+### NW.js
 
-You will need to make sure that the boost header files and the Eigen library 
-for matrix algebra are available to the Emscripten toolchain. The easiest way 
-to do this is to install the `libeigen3-dev` and `libboost-dev` system 
-packages, and make them available to the Emscripten toolchain. Only header 
-files from these packages are used here.
+NW.js runs `cloud-7.html` as a desktop window. `package.json` in the cloud-7 root opens that file.
 
-The main build scripts are:
+1. Install the files on a computer, as above.
+2. Install [NW.js](https://nwjs.io/).
+3. For native Csound, install Csound 7 and `csound.node`, then put the directory that contains `csound.node` on `NODE_PATH`. If `csound.node` is not found, cloud-7 uses `@csound/browser` and writes that in the log. Native Csound can load opcode plugins and VST plugins.
+4. Open a terminal in the cloud-7 root directory.
+5. Start NW.js on the real path of that directory. On macOS:
 
-1. `build-prequisites-wasm.sh`, which installs or updates the Emscripten SDK.
-   
-2. `build-wasm.sh`, which updates submodules, builds libsndfile, Csound for WASM, 
-   and CsoundAC for WASM, and creates a release package that also includes 
-   examples, Csound instrument definitions, miscellaneous JavaScript files, 
-   and so on.
+```
+/Applications/nwjs.app/Contents/MacOS/nwjs "$(pwd -P)"
+```
 
-## Release Notes
+6. Continue with Configuration.
 
-### [v4.0.0-beta]
+NW.js can use **Local** or **GitHub**. **Local** writes pieces, MIDI, and soundfiles in the cloud-7 root. NW.js keeps its own settings copy in `cloud-7-settings.json` in its application support directory. On a computer running macOS that file is `~/Library/Application Support/cloud-7/Default/cloud-7-settings.json`. That window does not share IndexedDB with the browser or with GitHub Pages.
 
- - Ported to Csound version 7.
+## Configuration
 
- - It is now possible to optimize the WASM build for speed.
- 
- - Many build scripts have been re-implemented in CMakeLists.txt.
+Do this after the page is open. Repeat it on each device, because the local page, GitHub Pages, and NW.js keep separate settings copies.
 
- - Changed directory layout.
+1. Open **Settings**.
+2. Set **Pieces store** to **Local** or **GitHub**.
+3. If the store is **GitHub**, enter the repository as `owner/name` and paste the GitHub token. See GitHub store below.
+4. To use artificial intelligence, paste an Anthropic API key into **API key**.
+5. Set **Open MIDI with** and **Open soundfile with** to the helpers that the **MIDI** and **Soundfile** buttons should use.
+6. If needed, open **Prompt preamble** and edit the preamble.
+7. Click **Apply**.
 
-### [v0.3.3](https://github.com/gogins/csound-wasm/commits/v0.3.2)
+**Apply** writes the settings into IndexedDB on that device, and writes `cloud-7.json` with those settings except the API key and the GitHub token. The API key and the GitHub token stay in that IndexedDB copy. If the IndexedDB copy is missing, the page reads `cloud-7.json` and leaves the API key and the GitHub token empty. NW.js also reads and writes `cloud-7-settings.json`.
 
- - Added a `CsoundAudioNode.GetFileData` method to enable users to get data 
- from ta file in the memory filesystem of the AudioWorkletGlobalScope, e.g. a 
- soundfile record by Csound's `fout` opcode, into the browser's JavaScript 
- context, where it can be downloaded.
+The piece list shows only the chosen store. Switching stores reloads the list. It does not copy pieces from one store to the other.
 
- - Enable source level debugging of C/C++ code compiled to WASM in DWARF 
- format. Very useful!
+### Local store
 
- - Updated Csound.
+**Local** keeps each piece in the cloud-7 root, beside `cloud-7.html`. The current file is `<title>/<title>.csd`.
 
-### [v0.3.2](https://github.com/gogins/csound-wasm/commits/v0.3.2)
+1. Set **Pieces store** to **Local**.
+2. Click **Apply**.
 
- - Updated Csound to version 6.19.0.
+In a browser, **Local** needs `python3 server.py`. In NW.js, the page writes that directory itself. GitHub Pages cannot write that directory.
 
- - Improved the WebAssembly builds of Csound and CsoundAC to support 
-   running either in NW.js with native Csound, or in Web browsers with 
-   Csound for WebAssembly. This makes it possible, e.g., to compose pieces 
-   using Strudel with native Csound, VST plugins, access to the local 
-   filesystem, and so on.
+### GitHub store
 
+**GitHub** keeps pieces in a GitHub repository. The public `gogins/cloud-7` repository is the application. The local page, GitHub Pages, and NW.js can all load and save pieces in the pieces repository.
+
+Do this once:
+
+1. On GitHub, create a private repository for the pieces. An empty repository is fine.
+2. Open [https://github.com/settings/personal-access-tokens/new](https://github.com/settings/personal-access-tokens/new) and create a fine-grained personal access token.
+3. Give the token access only to that private repository.
+4. Set **Contents** to Read and write. GitHub adds **Metadata** Read with it.
+5. Copy the token. GitHub shows it once. The token begins with `github_pat_`.
+6. Open cloud-7, then **Settings**.
+7. Set **Pieces store** to **GitHub**.
+8. Enter the repository as `owner/name`.
+9. Paste the token into **GitHub token**.
+10. Click **Apply**. The token stays in IndexedDB on that device and is not written into `cloud-7.json`.
+
+Do this on each later device, including the phone:
+
+1. Open the same cloud-7 page, either locally or at [https://gogins.github.io/cloud-7.html](https://gogins.github.io/cloud-7.html).
+2. Open **Settings**.
+3. Set **Pieces store** to **GitHub**.
+4. Enter the same repository and the same token.
+5. Click **Apply**.
+
+To share the pieces with another person, add that person as a collaborator on the private repository. That person then enters the same repository and a token that can write to it.
+
+## Use
+
+1. Open **Pieces** and choose a piece, or create one with **New**.
+2. Edit the piece in **Edit**, or send a prompt from **Prompt**.
+3. Click **Play** to hear it. **Play** also writes `<title>.mid`.
+4. Click **Save** to keep the current text.
+
+Each piece is a directory in the chosen store. The current file is `<title>/<title>.csd`. **New** asks for a title and creates that file. **New version** copies the current text to `<title>.<number>.csd`, using the next higher number, and replaces `<title>.csd`. **Open** saves the chosen `.csd` as `<title>/<title>.csd`, and archives the current file first when that title is already there. **Save** writes the current file. **Save as** writes a new title. **Delete** removes the selected piece's directory and everything in it, clears the editors, and refreshes the piece list.
+
+To put a new piece in the chosen store:
+
+1. Open **Pieces**.
+2. Click **New**.
+3. Enter a title and click **Create**. The page writes `<title>/<title>.csd`.
+4. Edit the piece, then click **Save**.
+
+There is no separate push command. **New**, **Save**, **New version**, **Open**, and **Delete** write to the chosen store. Another device using the same GitHub store shows the piece when the page loads, or when you open **Pieces**.
+
+The piece list shows the current files in the chosen store. Opening **Pieces**, applying settings, or loading the page reads that store again. A GitHub read reports the piece title, and the version number when the file is numbered, until the files arrive. While pieces are coming from GitHub, the status bar and the piece list name the piece being read and the repository, such as `gogins/cloud-7`. The prompt preamble in `cloud-7-preamble.md` is copied into place once if that file is missing. After that, the file is the preamble. If the file is removed, the page copies the embedded text again.
+
+**Play** becomes **Pause** and resumes from there. **Stop** ends the performance, and the next **Play** starts from the beginning. When the piece has a `<CsMeta cloud7-score>` generator, Play, Record, and MIDI write the generated notes into `<CsScore>`, replacing whatever was there, and save the `.csd`. That saved score gets an `f 0` statement that keeps Csound running past the last notes, their releases, and the reverb tail, so the file can then be played with standalone Csound. Pieces do not need to compute that hold themselves. Live scores from a piece element are written into the performed `CsScore`. Strudel pieces, and pieces without a `<CsMeta cloud7-score>` element, keep their own duration, which may be indefinite. In the browser, Csound plays through Web Audio. In NW.js with `csound.node`, Csound plays through the native audio device, and the log says **Csound.node**. **Record** writes `<title>.wav`. **MIDI** and **Soundfile** open those files with the helpers in Settings.
+
+**Prompt** sends the preamble, the prompt, and the current piece to Claude. The API key is an Anthropic key and stays in IndexedDB. **Send** archives the current file, replaces it with the reply, and opens the editor. **Undo** puts the newest numbered file back. The prompt editor wraps lines. Both the prompt and the piece editor have a **Speech** button that dictates into that editor.
+
+**Help** and **About** show this document.
+
+## Menu
+
+The menu is two rows, and both rows stay visible.
+
+| Item | What it does |
+| --- | --- |
+| **Pieces** | Opens the piece list and the commands New, New version, Open, Save, Save as, and Delete |
+| **Prompt** | Opens the prompt |
+| **Edit** | Opens the piece editor, with Search and Replace |
+| **Play** | Starts the piece in Csound. While it is playing, the button pauses and resumes. A generated or live score is written into `CsScore`. A `<CsMeta cloud7-score>` piece that is not a Strudel piece continues past the last notes and reverb tail |
+| **Record** | Starts the piece and writes `<title>.wav` |
+| **Stop** | Ends the performance |
+| **MIDI** | Opens `<title>.mid` with the MIDI helper |
+| **Soundfile** | Opens `<title>.wav` with the soundfile helper |
+| **Controls** | Opens the dat.gui popup at the right of the first row |
+
+| Item | What it does |
+| --- | --- |
+| **Score** | Opens the piano roll |
+| **Strudel** | Opens the Strudel editor |
+| **Log** | Opens the runtime messages. Play clears the log, then Csound's messages accumulate there |
+| **Full screen** | Shows the display full screen |
+| **Settings** | Opens the settings sidebar |
+| **Help** | Opens this document |
+| **About** | Opens this document |
+
+Opening one of Prompt, Edit, Score, Strudel, Log, About, Help, Pieces, or Settings hides the other content overlays. Controls is a popup of its own. Play, Record, and Stop close the overlays.
+
+## Overlays
+
+The shader canvas sits behind the other overlays and does not take focus. Until a piece supplies its own shader, the canvas shows a moving green field so the overlay is visible. The **Shader** checkbox in Controls shows or hides it.
+
+**Pieces** is the list of current files, with no title of its own. While GitHub is being read, that list names the piece being fetched, and the version number when the file is numbered. **Settings** holds **Pieces store**, the MIDI helper, the soundfile helper, the API key, the GitHub repository, the GitHub token, **Prompt preamble**, and **Apply**. The API key and the GitHub token stay in IndexedDB on that device. Prompt preamble edits `cloud-7-preamble.md`.
+
+**Edit** and **Prompt** use the Ace editor in `deps/ace/`. **Strudel** uses `@strudel/repl`. Its pattern can play through Csound. **Score** is a piano-roll view of the `CsScore` notes, drawn with the Three.js copy in `deps/three/`. The roll is created when **Score** opens. Drag to orbit, the wheel zooms, and the right button pans. Double-click the roll to return immediately to the original fitted view. A note belongs on the roll when every `i` statement uses p4 as a pitch-class (`8.00` is middle C) or every `i` statement uses p4 as a MIDI key.
+
+## Inside a Piece
+
+These `<CsMeta cloud7-...>` elements are read from the current file:
+
+| Element | Role |
+| --- | --- |
+| `cloud7-shader`, `cloud7-vertex` | Fragment and vertex sources for the shader canvas |
+| `cloud7-controls` | Rows for the Controls popup |
+| `cloud7-strudel` | The Strudel pattern. Play does not add a finite performance hold |
+| `cloud7-score` | Code that generates the score. Play, Record, and MIDI write that score into `CsScore`, replacing its previous contents, and save the piece. Unless the piece is also a Strudel piece, performance then continues past the last notes and reverb tail |
+| `cloud7-element` | A custom element and its script, for a piece with its own graphics. A live score from that element is written into the performed `CsScore` |
+| `cloud7-prompt` | The prompt stored with the piece |
+| `cloud7-sample` | Reads the shader image and turns it into notes |
+| `cloud7-before`, `cloud7-after` | Hooks around Play |
+
+A controls row is `folder Name`, a slider `name min max value`, a button `button method Label`, or a choice `choice name current option option`. Trichord Space draws on the shader canvas. Its commands stay on a bar across the top of that canvas, and each command has a tooltip. Selecting a chord plays it.
+
+Additional `<CsMeta cloud7-...>` elements may be developed in the future.
+
+## Status bar
+
+| Region | Content |
+| --- | --- |
+| Left | Title |
+| Left | Last runtime message |
+| Right | Time |
+| Right | Stereo levels |
